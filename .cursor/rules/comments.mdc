@@ -1,0 +1,20 @@
+---
+description: Comments explain why, not what or how
+alwaysApply: true
+---
+
+# Comments
+
+A comment should usually explain why the code is this way. Do not use it to describe what a line does or how it works. Skip the comment when the reason is already clear from the code.
+
+```python
+# Bad: restates the code
+# Skip sockets with no remote address
+if not conn.raddr:
+    continue
+
+# Good: the reason is not visible in the code
+# TIME_WAIT has no owning process even as root
+if conn.status == psutil.CONN_TIME_WAIT:
+    continue
+```
