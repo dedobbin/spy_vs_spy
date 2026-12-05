@@ -154,6 +154,10 @@ def parse_args(argv=None):
     mode.add_argument("--report", action="store_true",
                       help="don't monitor; list from the log when each new program "
                            "made its first connection")
+    mode.add_argument("--list-known", action="store_true",
+                      help="list the programs already known (from known_programs.txt)")
+    mode.add_argument("--list-unknown", action="store_true",
+                      help="list every connection in the log whose program could not be identified")
     parser.add_argument("-l", "--log", default=os.path.join(HERE, "connections.log"),
                         help="log file (default: connections.log next to main.py)")
     parser.add_argument("--known", default=os.path.join(HERE, "known_programs.txt"),
@@ -166,6 +170,38 @@ def parse_args(argv=None):
                         help="seconds between polls in --poll mode (default: 1)")
     parser.add_argument("--setup-only", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
+
+
+def list_known(path: str) -> int:
+    from spyvsspy.programs import KnownPrograms
+
+    known = KnownPrograms(path)
+    if not len(known):
+        print(f"No known programs yet ({path}).")
+        return 0
+    for exe in known.programs():
+        print(exe)
+    print(f"\n{len(known)} known program(s) in {path}")
+    return 0
+
+
+def list_unknown(log_path: str) -> int:
+    from spyvsspy.programs import unknowns
+
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            found = unknowns(f)
+    except FileNotFoundError:
+        print(f"No log yet at {log_path} - run the monitor first.")
+        return 1
+    if not found:
+        print(f"No unidentified connections in {log_path}.")
+        return 0
+    print(f"{'WHEN':<19}  CONNECTION")
+    for when, conn in found:
+        print(f"{when:<19}  {conn}")
+    print(f"\n{len(found)} connection(s) whose program could not be identified")
+    return 0
 
 
 def show_report(log_path: str) -> int:
@@ -197,6 +233,10 @@ def main(argv=None) -> int:
         return 0
     if args.report:
         return show_report(os.path.abspath(args.log))
+    if args.list_unknown:
+        return list_unknown(os.path.abspath(args.log))
+    if args.list_known:
+        return list_known(os.path.abspath(args.known))
 
     import psutil
     from spyvsspy.backend_poll import PollBackend, socket_rows

@@ -83,3 +83,21 @@ def test_unknown_summary_reports_at_most_once_a_minute():
     assert s.due(150.0) == ""          # too soon after the last one
     assert "1 connection(s)" in s.due(150.0, force=True)  # e.g. on exit
     assert s.due(400.0) == ""
+
+
+def test_programs_listed_in_order_seen(tmp_path):
+    path = tmp_path / "known.txt"
+    known = KnownPrograms(str(path))
+    for exe in ("/usr/bin/ssh", "/usr/bin/curl", "/usr/bin/ssh"):
+        known.add(exe)
+    assert KnownPrograms(str(path)).programs() == ["/usr/bin/ssh", "/usr/bin/curl"]
+
+
+def test_unknowns_listed_from_log(tmp_path):
+    from spyvsspy.programs import unknowns
+
+    known = KnownPrograms(str(tmp_path / "known.txt"))
+    log = [*known.check(conn("/usr/bin/curl"), 0), "2026-01-01 00:00:00  OPEN   TCP OUT ...",
+           *known.check(conn(""), 0)]
+    ((when, desc),) = unknowns(line + "\n" for line in log)
+    assert desc.startswith("TCP OUT") and "93.184.216.34:443" in desc and "curl (pid 42)" in desc

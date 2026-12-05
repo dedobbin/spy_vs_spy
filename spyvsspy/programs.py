@@ -71,6 +71,10 @@ class KnownPrograms:
     def __len__(self) -> int:
         return len(self._known)
 
+    def programs(self) -> list[str]:
+        """Known programs, in the order they were first seen."""
+        return list(self._known.values())
+
     def __contains__(self, exe: str) -> bool:
         return self._norm(exe) in self._known
 
@@ -110,6 +114,19 @@ def report(lines) -> tuple[list[tuple[str, str, str]], int]:
         elif "  UNKNOWN  " in line:
             unknown += 1
     return found, unknown
+
+
+UNKNOWN_RE = re.compile(r"^(?P<when>\S+ \S+)  UNKNOWN  (?P<conn>.+?)  \(program could not be identified\)$")
+
+
+def unknowns(lines) -> list[tuple[str, str]]:
+    """(when, connection) for each UNKNOWN line in the log."""
+    found = []
+    for line in lines:
+        m = UNKNOWN_RE.match(line.rstrip("\n"))
+        if m:
+            found.append((m["when"], m["conn"]))
+    return found
 
 
 class UnknownSummary:
