@@ -1,218 +1,326 @@
 #!/usr/bin/env python3
+"""spyvsspy - watch every network connection to or from other hosts.
 
+Run it with plain `python main.py` (or run.sh / run.bat). On first run it
+creates a private .venv next to this file, installs what it needs, and
+restarts itself inside it.
+
+Connections that stay on this machine (loopback, or to one of this machine's
+own addresses) are ignored completely: not shown and not logged.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
 import ipaddress
 import os
-import socket
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
 
-import psutil
+HERE = os.path.dirname(os.path.abspath(__file__))
+VENV_DIR = os.path.join(HERE, ".venv")
+REQUIREMENTS = os.path.join(HERE, "requirements.txt")
+_BOOTSTRAP_FLAG = "SPYVSSPY_BOOTSTRAPPED"
 
-_NO_OWNER = frozenset({psutil.CONN_TIME_WAIT, psutil.CONN_CLOSE})
 
-_IP_FAMILIES = frozenset({socket.AF_INET, socket.AF_INET6})
+# --------------------------------------------------------------------------
+# Dependency bootstrap
+# --------------------------------------------------------------------------
+
+def _venv_python() -> str:
+    if os.name == "nt":
+        return os.path.join(VENV_DIR, "Scripts", "python.exe")
+    return os.path.join(VENV_DIR, "bin", "python")
 
 
-def _can_see_other_pids() -> bool:
-    if os.name == "posix":
-        return os.geteuid() == 0
+def bootstrap() -> None:
+    """Make sure psutil is importable, building .venv and re-running if not."""
     try:
-        import ctypes
+        import psutil  # noqa: F401
+        return
+    except ImportError:
+        pass
 
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except (AttributeError, OSError):
-        return False
+    if os.environ.get(_BOOTSTRAP_FLAG):
+        sys.exit("spyvsspy: dependencies still missing after setup; "
+                 f"delete {VENV_DIR} and try again.")
+
+    py = _venv_python()
+    if not os.path.exists(py):
+        print("spyvsspy: first run, creating virtual environment ...", flush=True)
+        try:
+            subprocess.check_call([sys.executable, "-m", "venv", VENV_DIR])
+        except subprocess.CalledProcessError:
+            hint = ("  On Debian/Ubuntu: sudo apt install python3-venv"
+                    if os.name != "nt" else "")
+            sys.exit("spyvsspy: could not create a virtual environment.\n" + hint)
+
+    if subprocess.call([py, "-c", "import psutil"],
+                       stderr=subprocess.DEVNULL) != 0:
+        print("spyvsspy: installing dependencies ...", flush=True)
+        subprocess.check_call([py, "-m", "pip", "install", "--quiet",
+                               "--disable-pip-version-check", "-r", REQUIREMENTS])
+
+    env = dict(os.environ, **{_BOOTSTRAP_FLAG: "1"})
+    try:
+        code = subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=env)
+    except KeyboardInterrupt:
+        code = 130
+    sys.exit(code)
 
 
-def _hidden_pids(connections):
-    return [
-        conn
-        for conn in connections
-        if conn.pid is None and conn.status not in _NO_OWNER
-    ]
+# --------------------------------------------------------------------------
+# Connection model
+# --------------------------------------------------------------------------
+
+@dataclass
+class Conn:
+    proto: str          # "TCP" or "UDP"
+    direction: str      # "IN", "OUT" or "?"
+    laddr: str
+    lport: int
+    raddr: str
+    rport: int
+    status: str
+    pid: int | None
+    process: str
+    first_seen: float = field(default_factory=time.time)
+
+    @property
+    def key(self):
+        # pid and status are deliberately left out: a socket that moves to
+        # TIME_WAIT loses its owner pid but is still the same connection.
+        return (self.proto, self.laddr, self.lport, self.raddr, self.rport)
 
 
-def program_name(pid):
-    if pid is None:
+def parse_ip(text: str):
+    """Parse an address as psutil reports it; None if it is not an IP."""
+    try:
+        ip = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
         return None
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+def local_addresses(psutil) -> set:
+    """Every IP address that belongs to this machine."""
+    addrs = set()
+    for nic_addrs in psutil.net_if_addrs().values():
+        for a in nic_addrs:
+            ip = parse_ip(a.address)
+            if ip is not None:
+                addrs.add(ip)
+    return addrs
+
+
+def is_same_machine(remote_ip: str, local_addrs: set) -> bool:
+    ip = parse_ip(remote_ip)
+    if ip is None:
+        return True  # not an IP endpoint (shouldn't happen for inet sockets)
+    return ip.is_loopback or ip.is_unspecified or ip in local_addrs
+
+
+def _process_name(psutil, pid) -> str:
+    if not pid:
+        return "?" if pid is None else "System Idle"
     try:
         return psutil.Process(pid).name()
-    except (psutil.NoSuchProcess, psutil.ZombieProcess):
-        return None
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+        return "?"
 
 
-def list_all_connections(exclude=(), other_hosts_only=True):
-    try:
-        connections = psutil.net_connections(kind="all")
-    except psutil.AccessDenied as exc:
-        raise SystemExit(
-            "Need more privileges to list network connections "
-            f"({exc})."
-        ) from exc
+def snapshot(psutil, local_addrs: set, known: dict | None = None) -> dict:
+    """Current connections to/from other hosts, keyed by Conn.key.
 
-    exclude = tuple(token.lower() for token in exclude)
-    local_ips = _local_ips() if other_hosts_only else set()
-    shown = []
-    for conn in connections:
-        if other_hosts_only and not connects_to_other_host(conn, local_ips):
-            continue
-        if any(_matches_type(conn, token) for token in exclude):
-            continue
-        shown.append(conn)
-    return shown, _hidden_pids(shown)
+    Process names are only looked up for connections not in `known`.
+    """
+    import socket
 
+    known = known or {}
+    raw = psutil.net_connections(kind="inet")
 
-def _ip_key(ip: str) -> str:
-    addr = ipaddress.ip_address(ip.split("%", 1)[0])
-    mapped = getattr(addr, "ipv4_mapped", None)
-    if mapped is not None:
-        addr = mapped
-    return addr.compressed
-
-
-def _local_ips() -> set[str]:
-    ips = set()
-    for addrs in psutil.net_if_addrs().values():
-        for addr in addrs:
-            if addr.family not in _IP_FAMILIES or not addr.address:
-                continue
-            try:
-                ips.add(_ip_key(addr.address))
-            except ValueError:
-                continue
-    return ips
-
-
-def connects_to_other_host(conn, local_ips: set[str]) -> bool:
-    ip = getattr(conn.raddr, "ip", None) if conn.raddr else None
-    if not ip:
-        return False
-    try:
-        key = _ip_key(ip)
-        parsed = ipaddress.ip_address(key)
-    except ValueError:
-        return False
-    if parsed.is_loopback or parsed.is_unspecified:
-        return False
-    return key not in local_ips
-
-
-def _family(conn) -> str:
-    name = getattr(conn.family, "name", None)
-    return name if name else str(conn.family)
-
-
-def _sock_type(conn) -> str:
-    name = getattr(conn.type, "name", None)
-    return name if name else str(conn.type)
-
-
-def _matches_type(conn, token: str) -> bool:
-    family = _family(conn)
-    sock = _sock_type(conn)
-    ip = family in {"AF_INET", "AF_INET6"}
-    v4 = family == "AF_INET"
-    v6 = family == "AF_INET6"
-    tcp = ip and sock == "SOCK_STREAM"
-    udp = ip and sock == "SOCK_DGRAM"
-    kinds = {
-        "unix": family == "AF_UNIX",
-        "af_unix": family == "AF_UNIX",
-        "inet": ip,
-        "inet4": v4,
-        "af_inet": v4,
-        "ipv4": v4,
-        "inet6": v6,
-        "af_inet6": v6,
-        "ipv6": v6,
-        "tcp": tcp,
-        "udp": udp,
-        "tcp4": tcp and v4,
-        "tcp6": tcp and v6,
-        "udp4": udp and v4,
-        "udp6": udp and v6,
+    listening = {
+        (c.type, c.laddr.port)
+        for c in raw
+        if c.laddr and c.status == psutil.CONN_LISTEN
     }
-    try:
-        return kinds[token]
-    except KeyError as exc:
-        known = ", ".join(sorted(kinds))
-        raise ValueError(f"Unknown type {token!r}. Known types: {known}.") from exc
+
+    result = {}
+    for c in raw:
+        if not c.raddr or not c.laddr:
+            continue  # listening / unconnected sockets: nothing remote yet
+        if is_same_machine(c.raddr.ip, local_addrs):
+            continue
+
+        proto = "TCP" if c.type == socket.SOCK_STREAM else "UDP"
+        if proto == "TCP":
+            direction = "IN" if (c.type, c.laddr.port) in listening else "OUT"
+        else:
+            direction = "?"
+
+        laddr = str(parse_ip(c.laddr.ip) or c.laddr.ip)
+        raddr = str(parse_ip(c.raddr.ip) or c.raddr.ip)
+        key = (proto, laddr, c.laddr.port, raddr, c.raddr.port)
+        status = c.status if c.status != psutil.CONN_NONE else ""
+
+        prev = known.get(key)
+        if prev is not None:
+            prev.status = status
+            if prev.pid is None and c.pid:
+                prev.pid = c.pid
+                prev.process = _process_name(psutil, c.pid)
+            result[key] = prev
+            continue
+
+        result[key] = Conn(proto, direction, laddr, c.laddr.port, raddr,
+                           c.raddr.port, status, c.pid,
+                           _process_name(psutil, c.pid))
+    return result
 
 
-def _format_addr(addr) -> str:
-    if not addr:
-        return "-"
-    ip = getattr(addr, "ip", None)
-    if ip is None:
-        return str(addr)
-    if ":" in ip:
-        return f"[{ip}]:{addr.port}"
-    return f"{ip}:{addr.port}"
+def diff(previous: dict, current: dict):
+    opened = [c for k, c in current.items() if k not in previous]
+    closed = [c for k, c in previous.items() if k not in current]
+    return opened, closed
 
 
-def _print_connections(connections) -> None:
-    rows = []
-    denied = 0
-    for conn in connections:
-        pid = "-" if conn.pid is None else str(conn.pid)
+# --------------------------------------------------------------------------
+# Output
+# --------------------------------------------------------------------------
+
+def _endpoint(ip: str, port: int) -> str:
+    return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+
+
+def _owner(c: Conn) -> str:
+    return f"{c.process} (pid {c.pid})" if c.pid else c.process
+
+
+def format_event(kind: str, c: Conn, now: float) -> str:
+    ts = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+    arrow = "<-" if c.direction == "IN" else "->"
+    line = (f"{ts}  {kind:<5}  {c.proto} {c.direction:<3}  "
+            f"{_endpoint(c.laddr, c.lport)} {arrow} {_endpoint(c.raddr, c.rport)}  "
+            f"{_owner(c)}")
+    if kind == "CLOSE":
+        line += f"  ({now - c.first_seen:.0f}s)"
+    elif c.status:
+        line += f"  {c.status}"
+    return line
+
+
+def render(conns: dict, events: list, log_path: str, warning: str) -> str:
+    width, height = shutil.get_terminal_size((120, 40))
+    out = [
+        f"spyvsspy  {datetime.datetime.now():%H:%M:%S}  "
+        f"{len(conns)} remote connection(s)   log: {log_path}   Ctrl+C to quit",
+    ]
+    if warning:
+        out.append(warning)
+    out.append("")
+    rows = sorted(conns.values(), key=lambda c: (c.process.lower(), c.raddr, c.rport))
+    lw = max([len("LOCAL")] + [len(_endpoint(c.laddr, c.lport)) for c in rows])
+    rw = max([len("REMOTE")] + [len(_endpoint(c.raddr, c.rport)) for c in rows])
+    header = f"{'PROTO':<5} {'DIR':<3} {'LOCAL':<{lw}} {'REMOTE':<{rw}} {'STATE':<12} PROCESS"
+    out.append(header)
+    out.append("-" * min(width, len(header) + 20))
+
+    event_lines = min(len(events), 10)
+    room = max(height - len(out) - event_lines - 4, 3)
+    for c in rows[:room]:
+        out.append(f"{c.proto:<5} {c.direction:<3} {_endpoint(c.laddr, c.lport):<{lw}} "
+                   f"{_endpoint(c.raddr, c.rport):<{rw}} {c.status:<12} {_owner(c)}")
+    if len(rows) > room:
+        out.append(f"... and {len(rows) - room} more")
+
+    if events:
+        out.append("")
+        out.append("Recent events:")
+        out.extend(events[-event_lines:])
+
+    return "\n".join(line[:width] for line in out)
+
+
+def _privilege_warning() -> str:
+    if os.name == "posix" and os.geteuid() != 0:
+        return ("note: not running as root - other users' processes show as '?'. "
+                "Use run.sh or sudo for full detail.")
+    return ""
+
+
+# --------------------------------------------------------------------------
+# Main loop
+# --------------------------------------------------------------------------
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Show and log network connections to/from other hosts.")
+    parser.add_argument("-i", "--interval", type=float, default=1.0,
+                        help="seconds between scans (default: 1)")
+    parser.add_argument("-l", "--log", default=os.path.join(HERE, "connections.log"),
+                        help="log file (default: connections.log next to main.py)")
+    parser.add_argument("--no-screen", action="store_true",
+                        help="print events line by line instead of a live table")
+    args = parser.parse_args(argv)
+
+    import psutil
+
+    if os.name == "nt":
+        os.system("")  # turn on ANSI escape handling in the Windows console
+
+    log_path = os.path.abspath(args.log)
+    warning = _privilege_warning()
+    local_addrs = local_addresses(psutil)
+    last_addr_refresh = time.time()
+    current: dict = {}
+    events: list = []
+
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(f"# spyvsspy started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n")
+        log.flush()
+        if args.no_screen and warning:
+            print(warning)
         try:
-            name = program_name(conn.pid) or "-"
-        except psutil.AccessDenied:
-            name = "-"
-            denied += 1
-        rows.append(
-            (
-                pid,
-                name,
-                _family(conn),
-                conn.status,
-                _format_addr(conn.laddr),
-                _format_addr(conn.raddr),
-            )
-        )
+            while True:
+                now = time.time()
+                if now - last_addr_refresh > 30:  # DHCP, VPN, Wi-Fi changes
+                    local_addrs = local_addresses(psutil)
+                    last_addr_refresh = now
+                try:
+                    latest = snapshot(psutil, local_addrs, current)
+                except psutil.AccessDenied:
+                    sys.exit("spyvsspy: permission denied listing connections; "
+                             "run as administrator/root.")
 
-    name_width = max((len(row[1]) for row in rows), default=7)
-    print(
-        f"{'PID':<8} {'PROGRAM':<{name_width}} {'FAMILY':<12} "
-        f"{'STATUS':<15} {'LOCAL':<40} REMOTE"
-    )
-    for pid, name, family, status, local, remote in rows:
-        print(
-            f"{pid:<8} {name:<{name_width}} {family:<12} {status:<15} "
-            f"{local:<40} {remote}"
-        )
-    if denied and not _can_see_other_pids():
-        print(
-            f"\n{denied} program name(s) are hidden. "
-            "Need more privileges to show them."
-        )
+                opened, closed = diff(current, latest)
+                new_lines = ([format_event("OPEN", c, now) for c in opened]
+                             + [format_event("CLOSE", c, now) for c in closed])
+                current = latest
 
+                if new_lines:
+                    log.write("\n".join(new_lines) + "\n")
+                    log.flush()
+                    events = (events + new_lines)[-50:]
 
-def _report_hidden_pids(hidden) -> None:
-    if not hidden:
-        return
+                if args.no_screen:
+                    for line in new_lines:
+                        print(line, flush=True)
+                else:
+                    sys.stdout.write("\033[H\033[J" + render(current, events, log_path, warning))
+                    sys.stdout.flush()
 
-    if _can_see_other_pids():
-        print(
-            f"\n{len(hidden)} connection(s) have no PID. "
-            "This process already has full privileges, so those sockets "
-            "have no userspace owner."
-        )
-        return
-
-    print(
-        f"\n{len(hidden)} connection(s) have no PID. "
-        "Need more privileges to show the process id "
-        "(rerun as root or Administrator)."
-    )
-
-
-def main() -> None:
-    connections, hidden = list_all_connections()
-    if not connections:
-        print("No matching connections.")
-    else:
-        _print_connections(connections)
-    _report_hidden_pids(hidden)
+                time.sleep(args.interval)
+        except KeyboardInterrupt:
+            print()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    bootstrap()
+    sys.exit(main())

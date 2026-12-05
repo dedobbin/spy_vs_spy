@@ -1,0 +1,18 @@
+---
+description: Keep existing unit tests fixed and change the code under test
+alwaysApply: true
+---
+
+# Unit tests
+
+When a unit test already covers the behavior, change the code under test so it satisfies that test. Leave the test as it is.
+
+When no relevant unit test exists, write one for the behavior before treating the work as done.
+
+```python
+# Bad: the filter dropped a remote host, so the assertion was rewritten
+assert shown == [established]
+
+# Good: list_all_connections keeps that remote host, and the test stays
+assert shown == [udp, established, hidden, time_wait]
+```
