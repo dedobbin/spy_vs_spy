@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import datetime
 import ipaddress
+import ntpath
+import posixpath
 import time
 from dataclasses import dataclass, field
 
@@ -29,6 +31,7 @@ class Event:
     comm: str = ""            # backend's own name for the process (fallback)
     status: str = ""
     ts: float = field(default_factory=time.time)
+    exe: str = ""             # executable path, when the backend resolved it
 
 
 @dataclass
@@ -44,6 +47,7 @@ class Conn:
     process: str
     first_seen: float
     last_seen: float
+    exe: str = ""
 
     @property
     def key(self):
@@ -77,12 +81,22 @@ def owner_label(c: Conn) -> str:
     return f"{c.process} (pid {c.pid})" if c.pid else c.process
 
 
-def format_event(kind: str, c: Conn, now: float, note: str = "") -> str:
-    ts = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+def timestamp(now: float) -> str:
+    return datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def describe(c: Conn) -> str:
     arrow = "<-" if c.direction == "IN" else "->"
-    line = (f"{ts}  {kind:<5}  {c.proto} {c.direction:<3}  "
-            f"{endpoint(c.laddr, c.lport)} {arrow} {endpoint(c.raddr, c.rport)}  "
-            f"{owner_label(c)}")
+    return (f"{c.proto} {c.direction:<3}  "
+            f"{endpoint(c.laddr, c.lport)} {arrow} {endpoint(c.raddr, c.rport)}")
+
+
+def _basename(exe: str) -> str:
+    return (ntpath if "\\" in exe else posixpath).basename(exe)
+
+
+def format_event(kind: str, c: Conn, now: float, note: str = "") -> str:
+    line = f"{timestamp(now)}  {kind:<5}  {describe(c)}  {owner_label(c)}"
     if kind == "CLOSE":
         line += f"  ({now - c.first_seen:.0f}s{', ' + note if note else ''})"
     elif c.status:
@@ -94,9 +108,12 @@ class Tracker:
     CLOSED_GRACE = 5.0   # ignore stray packets for a just-closed connection
     RECONCILE_AGE = 3.0  # don't second-guess brand new connections
 
-    def __init__(self, local_addrs, process_name=lambda pid: None, udp_idle=60.0):
+    def __init__(self, local_addrs, process_name=lambda pid: None, udp_idle=60.0,
+                 process_exe=lambda pid: "", on_open=None):
         self.local_addrs = set(local_addrs)
         self.process_name = process_name
+        self.process_exe = process_exe
+        self.on_open = on_open  # (conn, now) -> extra log lines
         self.udp_idle = udp_idle
         self.flows: dict = {}
         self.owners: dict = {}       # (proto, local port) -> pid
@@ -106,12 +123,21 @@ class Tracker:
     def _local(self, ip) -> bool:
         return is_same_machine(ip, self.local_addrs)
 
-    def _name(self, pid, comm: str) -> str:
+    def _name(self, pid, comm: str, exe: str = "") -> str:
         if pid:
             name = self.process_name(pid)
             if name:
                 return name
+        if exe and not exe.startswith("["):
+            return _basename(exe)
         return comm or "?"
+
+    def _identify(self, conn: Conn, ev: Event) -> None:
+        conn.exe = ev.exe or (self.process_exe(conn.pid) if conn.pid else "")
+        conn.process = self._name(conn.pid, ev.comm, conn.exe)
+
+    def _opened(self, conn: Conn, now: float) -> list[str]:
+        return self.on_open(conn, now) if self.on_open else []
 
     def handle(self, ev: Event) -> list[str]:
         lip, rip = parse_ip(ev.laddr), parse_ip(ev.raddr)
@@ -139,7 +165,9 @@ class Tracker:
                 conn.status = ev.status
             if conn.pid is None and ev.pid:
                 conn.pid = ev.pid
-                conn.process = self._name(ev.pid, ev.comm)
+                self._identify(conn, ev)
+                if conn.exe:
+                    return self._opened(conn, ev.ts)
             return []
 
         if ev.kind == "data" and ev.ts - self._recently_closed.get(key, -1e18) < self.CLOSED_GRACE:
@@ -150,9 +178,10 @@ class Tracker:
             direction = "IN" if (ev.proto, lport) in self.listening else "OUT"
         pid = ev.pid or self.owners.get((ev.proto, lport))
         conn = Conn(ev.proto, direction, laddr, lport, raddr, rport, ev.status,
-                    pid, self._name(pid, ev.comm), ev.ts, ev.ts)
+                    pid, "?", ev.ts, ev.ts)
+        self._identify(conn, ev)
         self.flows[key] = conn
-        return [format_event("OPEN", conn, ev.ts)]
+        return [format_event("OPEN", conn, ev.ts)] + self._opened(conn, ev.ts)
 
     def _close(self, key, now: float, note: str = "") -> str:
         conn = self.flows.pop(key)

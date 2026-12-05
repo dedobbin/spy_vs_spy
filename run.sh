@@ -33,6 +33,7 @@ fi
 
 RUN="$PY"
 [ -x .venv/bin/python ] && RUN=.venv/bin/python
+case " $* " in *" --report "*) exec "$RUN" main.py "$@" ;; esac  # just reads the log
 if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
     exec sudo "$RUN" main.py "$@"
 fi

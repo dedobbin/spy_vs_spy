@@ -120,15 +120,13 @@ def _process_namer(psutil):
     return name
 
 
-def _open_log(path):
-    log = open(path, "a", encoding="utf-8")
-    # Under sudo, keep the log owned by the real user.
+def _give_to_sudo_user(path):
+    """Under sudo, keep files we create owned by the real user."""
     if os.name == "posix" and os.geteuid() == 0 and os.environ.get("SUDO_UID"):
         try:
             os.chown(path, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", -1)))
         except (OSError, ValueError):
             pass
-    return log
 
 
 def _drain(q: queue.Queue, timeout: float, limit: int = 50000) -> list:
@@ -145,34 +143,90 @@ def _drain(q: queue.Queue, timeout: float, limit: int = 50000) -> list:
     return items
 
 
-def main(argv=None) -> int:
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Show and log network connections to/from other hosts.")
+        description="Watch network connections to/from other hosts. By default only "
+                    "programs that have never used the network before are shown; "
+                    "the log always records every connection.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--complete", action="store_true",
+                      help="show every connection in a live table")
+    mode.add_argument("--report", action="store_true",
+                      help="don't monitor; list from the log when each new program "
+                           "made its first connection")
     parser.add_argument("-l", "--log", default=os.path.join(HERE, "connections.log"),
                         help="log file (default: connections.log next to main.py)")
+    parser.add_argument("--known", default=os.path.join(HERE, "known_programs.txt"),
+                        help="known programs file (default: known_programs.txt next to main.py)")
     parser.add_argument("--no-screen", action="store_true",
-                        help="print events line by line instead of a live table")
+                        help="with --complete: print events line by line instead of a table")
     parser.add_argument("--poll", action="store_true",
                         help="don't use kernel tracing; just poll the socket table")
     parser.add_argument("-i", "--interval", type=float, default=1.0,
                         help="seconds between polls in --poll mode (default: 1)")
     parser.add_argument("--setup-only", action="store_true", help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def show_report(log_path: str) -> int:
+    from spyvsspy.programs import report
+
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            found, unknown = report(f)
+    except FileNotFoundError:
+        print(f"No log yet at {log_path} - run the monitor first.")
+        return 1
+    if not found:
+        print(f"No new programs recorded in {log_path}.")
+    else:
+        width = max(len("PROGRAM"), *(len(exe) for _, exe, _ in found))
+        print(f"{'FIRST SEEN':<19}  {'PROGRAM':<{width}}  FIRST CONNECTION")
+        for when, exe, conn in found:
+            print(f"{when:<19}  {exe:<{width}}  {conn}")
+        print(f"\n{len(found)} new program(s)")
+    if unknown:
+        print(f"{unknown} connection(s) whose program could not be identified "
+              "(UNKNOWN lines in the log)")
+    return 0
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
     if args.setup_only:
         return 0
+    if args.report:
+        return show_report(os.path.abspath(args.log))
 
     import psutil
     from spyvsspy.backend_poll import PollBackend, socket_rows
     from spyvsspy.display import render
+    from spyvsspy.programs import ExeResolver, KnownPrograms, UnknownSummary
     from spyvsspy.tracker import Tracker
 
     if os.name == "nt":
         os.system("")  # turn on ANSI escape handling in the Windows console
 
     backend, note = choose_backend(args, psutil)
+    resolve_exe = ExeResolver(psutil)
+    backend.resolve_exe = resolve_exe
     mode = f"mode: {backend.description}"
     log_path = os.path.abspath(args.log)
-    tracker = Tracker(_local_addresses(psutil), _process_namer(psutil))
+    known = KnownPrograms(os.path.abspath(args.known))
+
+    new_programs: list = []  # NEW lines not yet shown on screen
+    unknown = UnknownSummary(time.time())
+
+    def on_open(conn, now):
+        lines = known.check(conn, now)
+        if conn.exe:
+            new_programs.extend(lines)
+        else:
+            unknown.add(len(lines))  # shown as a periodic summary, not one by one
+        return lines
+
+    tracker = Tracker(_local_addresses(psutil), _process_namer(psutil),
+                      process_exe=resolve_exe, on_open=on_open)
 
     events: queue.Queue = queue.Queue()
     stop = threading.Event()
@@ -185,21 +239,34 @@ def main(argv=None) -> int:
             errors.append(f"error: capture stopped: {e}")
 
     recent: list = []
-    with _open_log(log_path) as log:
+    existed = os.path.exists(known.path)
+    with open(log_path, "a", encoding="utf-8") as log:
+        _give_to_sudo_user(log_path)
         log.write(f"# spyvsspy started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}, {mode}\n")
         log.flush()
-        if args.no_screen:
+        if not args.complete:
+            print("spyvsspy - showing programs that have never used the network before")
+            print(f"{mode}")
+            if note:
+                print(note)
+            print(f"known programs: {len(known)} ({known.path})")
+            print(f"full log: {log_path}   use --complete to see everything, Ctrl+C to quit\n",
+                  flush=True)
+        elif args.no_screen:
             print("\n".join(x for x in (mode, note) if x), flush=True)
 
         # Kernel tracing only sees what happens from now on, so start with
         # whatever is already connected.
         if not isinstance(backend, PollBackend):
-            for ev in PollBackend(psutil).scan():
+            seed = PollBackend(psutil)
+            seed.resolve_exe = resolve_exe
+            for ev in seed.scan():
                 events.put(ev)
 
         thread = threading.Thread(target=run_backend, daemon=True)
         thread.start()
         last_table = last_addrs = 0.0
+        shown_lost = 0
         try:
             while True:
                 lines = []
@@ -222,20 +289,34 @@ def main(argv=None) -> int:
                     log.write("\n".join(lines) + "\n")
                     log.flush()
                     recent = (recent + lines)[-50:]
+                if not existed and os.path.exists(known.path):
+                    _give_to_sudo_user(known.path)
+                    existed = True
 
-                notes = [mode, note] + errors
                 lost = getattr(backend, "lost", 0)
-                if lost:
-                    notes.append(f"warning: kernel dropped {lost} events (too much traffic)")
-                if args.no_screen:
+                warning = f"warning: kernel dropped {lost} events (too much traffic)" if lost else ""
+                if not args.complete:
+                    summary = unknown.due(now)
+                    for line in new_programs + errors + ([summary] if summary else []):
+                        print(line, flush=True)
+                    errors.clear()
+                    if lost > shown_lost:
+                        print(warning, flush=True)
+                        shown_lost = lost
+                elif args.no_screen:
                     for line in lines + errors:
                         print(line, flush=True)
                     errors.clear()
                 else:
+                    notes = [mode, note, warning] + errors
                     sys.stdout.write("\033[H\033[J" + render(tracker.flows, recent, log_path, notes))
                     sys.stdout.flush()
+                new_programs.clear()
         except KeyboardInterrupt:
             print()
+            summary = unknown.due(time.time(), force=True)
+            if summary and not args.complete:
+                print(summary)
         finally:
             stop.set()
             backend.close()

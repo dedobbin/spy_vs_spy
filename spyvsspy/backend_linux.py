@@ -130,6 +130,7 @@ def find_tracefs() -> str:
 
 class TraceFSBackend:
     description = "kernel tracing (sees every connection)"
+    resolve_exe = None  # pid -> executable path; set by the caller
 
     def __init__(self):
         if os.geteuid() != 0:
@@ -190,6 +191,8 @@ class TraceFSBackend:
                         continue
                     ev = parse_line(line, now)
                     if ev is not None:
+                        if ev.pid and self.resolve_exe:
+                            ev.exe = self.resolve_exe(ev.pid)
                         emit(ev)
         finally:
             os.close(fd)

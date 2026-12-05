@@ -209,6 +209,7 @@ def is_admin() -> bool:
 
 class EtwBackend:
     description = "kernel event tracing (sees every connection)"
+    resolve_exe = None  # pid -> executable path; set by the caller
 
     def __init__(self):
         if os.name != "nt":
@@ -254,6 +255,8 @@ class EtwBackend:
                 payload = ctypes.string_at(rec.UserData, rec.UserDataLength)
                 ev = parse_event(hdr.EventDescriptor.Id, payload)
                 if ev is not None:
+                    if ev.pid and self.resolve_exe:
+                        ev.exe = self.resolve_exe(ev.pid)
                     emit(ev)
             except Exception:  # never let an exception unwind into Windows
                 pass

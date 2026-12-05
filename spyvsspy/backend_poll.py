@@ -27,6 +27,8 @@ def socket_rows(psutil) -> list[tuple]:
 
 
 class PollBackend:
+    resolve_exe = None  # pid -> executable path; set by the caller
+
     def __init__(self, psutil, interval: float = 1.0):
         self.psutil = psutil
         self.interval = interval
@@ -54,8 +56,9 @@ class PollBackend:
                 direction = "IN" if (proto, lport) in listening else "OUT"
             else:
                 direction = "?"
+            exe = self.resolve_exe(pid) if pid and self.resolve_exe else ""
             events.append(Event(kind, proto, laddr, lport, raddr, rport,
-                                direction, pid, status=status))
+                                direction, pid, status=status, exe=exe))
 
         for key, (status, pid) in seen.items():
             done = status in DONE_STATES

@@ -16,3 +16,4 @@ venv/
 .env
 .DS_Store
 Thumbs.db
+known_programs.txt
