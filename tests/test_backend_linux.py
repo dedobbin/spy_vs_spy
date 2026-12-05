@@ -1,4 +1,4 @@
-from spyvsspy.backend_linux import parse_line
+from spy_vs_spy.backend_linux import parse_line
 
 
 def no_proc(tid):
@@ -97,7 +97,7 @@ def test_reader_splits_chunks_counts_lost_and_stops(tmp_path):
     import os
     import threading
 
-    from spyvsspy.backend_linux import TraceFSBackend
+    from spy_vs_spy.backend_linux import TraceFSBackend
 
     os.mkfifo(tmp_path / "trace_pipe")
     backend = TraceFSBackend.__new__(TraceFSBackend)
@@ -123,7 +123,7 @@ def test_reader_splits_chunks_counts_lost_and_stops(tmp_path):
 # --- connect() reports sport=0; the owner must be carried over -------------
 
 def _connect_sequence(final_old, final_new, sp=50000):
-    from spyvsspy.backend_linux import PendingConnects
+    from spy_vs_spy.backend_linux import PendingConnects
 
     pc = PendingConnects()
     start = parse(tcp_line("TCP_CLOSE", "TCP_SYN_SENT", sp=0))
@@ -161,7 +161,7 @@ def test_pending_connects_expire():
 
 
 def test_end_to_end_connect_is_identified():
-    from spyvsspy.tracker import Tracker
+    from spy_vs_spy.tracker import Tracker
 
     pc, events = _connect_sequence("TCP_SYN_SENT", "TCP_ESTABLISHED")
     t = Tracker(set(), lambda pid: None)

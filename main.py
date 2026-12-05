@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""spyvsspy - watch every network connection to or from other hosts.
+"""spy_vs_spy - watch every network connection to or from other hosts.
 
 Run it with plain `python main.py` (or run.sh / run.bat). On first run it
 creates a private .venv next to this file, installs what it needs, and
@@ -30,7 +30,7 @@ REQUIREMENTS = os.path.join(HERE, "requirements.txt")
 LOG_PATH = os.path.join(HERE, "connections.log")
 KNOWN_PATH = os.path.join(HERE, "known_programs.txt")
 SNAPSHOT_DIR = os.path.join(HERE, "snapshots")
-_BOOTSTRAP_FLAG = "SPYVSSPY_BOOTSTRAPPED"
+_BOOTSTRAP_FLAG = "SPY_VS_SPY_BOOTSTRAPPED"
 
 
 # --------------------------------------------------------------------------
@@ -52,22 +52,22 @@ def bootstrap() -> None:
         pass
 
     if os.environ.get(_BOOTSTRAP_FLAG):
-        sys.exit("spyvsspy: dependencies still missing after setup; "
+        sys.exit("spy_vs_spy: dependencies still missing after setup; "
                  f"delete {VENV_DIR} and try again.")
 
     py = _venv_python()
     if not os.path.exists(py):
-        print("spyvsspy: first run, creating virtual environment ...", flush=True)
+        print("spy_vs_spy: first run, creating virtual environment ...", flush=True)
         try:
             subprocess.check_call([sys.executable, "-m", "venv", VENV_DIR])
         except subprocess.CalledProcessError:
             hint = ("  On Debian/Ubuntu: sudo apt install python3-venv"
                     if os.name != "nt" else "")
-            sys.exit("spyvsspy: could not create a virtual environment.\n" + hint)
+            sys.exit("spy_vs_spy: could not create a virtual environment.\n" + hint)
 
     if subprocess.call([py, "-c", "import psutil"],
                        stderr=subprocess.DEVNULL) != 0:
-        print("spyvsspy: installing dependencies ...", flush=True)
+        print("spy_vs_spy: installing dependencies ...", flush=True)
         subprocess.check_call([py, "-m", "pip", "install", "--quiet",
                                "--disable-pip-version-check", "-r", REQUIREMENTS])
 
@@ -84,14 +84,14 @@ def bootstrap() -> None:
 # --------------------------------------------------------------------------
 
 def choose_backend(psutil):
-    from spyvsspy.backend_poll import PollBackend
+    from spy_vs_spy.backend_poll import PollBackend
 
     try:
         if sys.platform.startswith("linux"):
-            from spyvsspy.backend_linux import TraceFSBackend
+            from spy_vs_spy.backend_linux import TraceFSBackend
             return TraceFSBackend(), ""
         if os.name == "nt":
-            from spyvsspy.backend_windows import EtwBackend
+            from spy_vs_spy.backend_windows import EtwBackend
             return EtwBackend(), ""
         reason = "no kernel tracing support for this OS"
     except (RuntimeError, OSError) as e:
@@ -101,7 +101,7 @@ def choose_backend(psutil):
 
 
 def _local_addresses(psutil) -> set:
-    from spyvsspy.tracker import parse_ip
+    from spy_vs_spy.tracker import parse_ip
 
     addrs = set()
     for nic_addrs in psutil.net_if_addrs().values():
@@ -184,7 +184,7 @@ def parse_args(argv=None):
 
 
 def list_known(path: str) -> int:
-    from spyvsspy.programs import KnownPrograms
+    from spy_vs_spy.programs import KnownPrograms
 
     known = KnownPrograms(path)
     if not len(known):
@@ -201,7 +201,7 @@ ONE_SHOT_FLAGS = ("--report", "--list-known", "--list-unknown", "--snapshot",
 
 
 def _other_monitors() -> list[int]:
-    """PIDs of other running spyvsspy monitors (not one-shot commands)."""
+    """PIDs of other running spy_vs_spy monitors (not one-shot commands)."""
     import psutil
 
     me = os.path.abspath(__file__)
@@ -254,7 +254,7 @@ def reset(args) -> int:
 
 
 def make_snapshot() -> int:
-    from spyvsspy.programs import snapshot
+    from spy_vs_spy.programs import snapshot
 
     try:
         folder, copied = snapshot([KNOWN_PATH, LOG_PATH],
@@ -272,7 +272,7 @@ def make_snapshot() -> int:
 
 
 def list_unknown(log_path: str) -> int:
-    from spyvsspy.programs import unknowns
+    from spy_vs_spy.programs import unknowns
 
     try:
         with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -291,7 +291,7 @@ def list_unknown(log_path: str) -> int:
 
 
 def show_report(log_path: str) -> int:
-    from spyvsspy.programs import report
+    from spy_vs_spy.programs import report
 
     try:
         with open(log_path, encoding="utf-8", errors="replace") as f:
@@ -329,10 +329,10 @@ def main(argv=None) -> int:
         return list_known(KNOWN_PATH)
 
     import psutil
-    from spyvsspy.backend_poll import PollBackend, socket_rows
-    from spyvsspy.display import render
-    from spyvsspy.programs import ExeResolver, KnownPrograms, UnknownSummary, last_unknown
-    from spyvsspy.tracker import Tracker
+    from spy_vs_spy.backend_poll import PollBackend, socket_rows
+    from spy_vs_spy.display import render
+    from spy_vs_spy.programs import ExeResolver, KnownPrograms, UnknownSummary, last_unknown
+    from spy_vs_spy.tracker import Tracker
 
     if os.name == "nt":
         os.system("")  # turn on ANSI escape handling in the Windows console
@@ -374,10 +374,10 @@ def main(argv=None) -> int:
     previous_unknown = last_unknown(log_path)
     with open(log_path, "a", encoding="utf-8") as log:
         _give_to_sudo_user(log_path)
-        log.write(f"# spyvsspy started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}, {mode}\n")
+        log.write(f"# spy_vs_spy started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}, {mode}\n")
         log.flush()
         if not args.complete:
-            print("spyvsspy - showing programs that have never used the network before")
+            print("spy_vs_spy - showing programs that have never used the network before")
             print(f"{mode}")
             if note:
                 print(note)

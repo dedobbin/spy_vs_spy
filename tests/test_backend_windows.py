@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from spyvsspy import backend_windows as w
+from spy_vs_spy import backend_windows as w
 
 
 def payload(pid, daddr, saddr, dport, sport, extra=8):

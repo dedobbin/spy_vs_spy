@@ -1,4 +1,7 @@
-# spyvsspy
+# spy_vs_spy
+
+> All code in this repository is AI-generated slop. It has no license and no
+> copyright claim. Use at your own risk.
 
 Watches every network connection to or from other hosts and tells you when a
 program uses the network for the first time. Traffic that stays on this

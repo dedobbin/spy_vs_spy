@@ -20,7 +20,7 @@ from dataclasses import replace
 
 from .tracker import Event
 
-INSTANCE = "spyvsspy"
+INSTANCE = "spy_vs_spy"
 TRACEFS_CANDIDATES = ("/sys/kernel/tracing", "/sys/kernel/debug/tracing")
 LOOPBACK_IFINDEX = 1  # the kernel marks locally generated route lookups with this
 
@@ -191,7 +191,7 @@ class TraceFSBackend:
                 pass
             except OSError as e:
                 raise RuntimeError(
-                    "kernel tracing is in use by another running spyvsspy "
+                    "kernel tracing is in use by another running spy_vs_spy "
                     f"({e.strerror}) - stop it first, see: ps -ef | grep main.py") from e
         try:
             os.mkdir(self.dir)

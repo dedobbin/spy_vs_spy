@@ -10,7 +10,7 @@ from .tracker import endpoint, owner_label
 
 def render(conns: dict, events: list, log_path: str, notes: list) -> str:
     width, height = shutil.get_terminal_size((120, 40))
-    out = [f"spyvsspy  {datetime.datetime.now():%H:%M:%S}  "
+    out = [f"spy_vs_spy  {datetime.datetime.now():%H:%M:%S}  "
            f"{len(conns)} remote connection(s)   log: {log_path}   Ctrl+C to quit"]
     out += [n for n in notes if n]
     out.append("")

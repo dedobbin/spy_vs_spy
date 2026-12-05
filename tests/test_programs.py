@@ -1,7 +1,7 @@
 import os
 
-from spyvsspy.programs import KnownPrograms, report
-from spyvsspy.tracker import Conn, Event, Tracker
+from spy_vs_spy.programs import KnownPrograms, report
+from spy_vs_spy.tracker import Conn, Event, Tracker
 
 ME = "192.168.1.10"
 
@@ -40,7 +40,7 @@ def test_report_parses_new_lines_from_log(tmp_path):
     known = KnownPrograms(str(tmp_path / "known.txt"))
     new = known.check(conn("/opt/My App/app"), 0)
     unknown = known.check(conn(""), 0)
-    log = ["# spyvsspy started", "2026-01-01 00:00:00  OPEN   TCP OUT ...", *new, *unknown]
+    log = ["# spy_vs_spy started", "2026-01-01 00:00:00  OPEN   TCP OUT ...", *new, *unknown]
     found, n_unknown = report(log)
     assert len(found) == 1 and n_unknown == 1
     when, exe, first = found[0]
@@ -72,7 +72,7 @@ def test_windows_path_basename():
 
 
 def test_unknown_summary_reports_at_most_once_a_minute():
-    from spyvsspy.programs import UnknownSummary
+    from spy_vs_spy.programs import UnknownSummary
 
     s = UnknownSummary(start=0.0)
     assert s.due(100.0) == ""          # nothing to report
@@ -94,7 +94,7 @@ def test_programs_listed_in_order_seen(tmp_path):
 
 
 def test_unknowns_listed_from_log(tmp_path):
-    from spyvsspy.programs import unknowns
+    from spy_vs_spy.programs import unknowns
 
     known = KnownPrograms(str(tmp_path / "known.txt"))
     log = [*known.check(conn("/usr/bin/curl"), 0), "2026-01-01 00:00:00  OPEN   TCP OUT ...",
@@ -104,7 +104,7 @@ def test_unknowns_listed_from_log(tmp_path):
 
 
 def test_last_unknown_reads_newest_from_end(tmp_path):
-    from spyvsspy.programs import last_unknown
+    from spy_vs_spy.programs import last_unknown
 
     known = KnownPrograms(str(tmp_path / "known.txt"))
     path = tmp_path / "c.log"
@@ -121,13 +121,13 @@ def test_last_unknown_reads_newest_from_end(tmp_path):
 
 def test_snapshot_copies_existing_files_into_new_folder(tmp_path):
     import pytest
-    from spyvsspy.programs import snapshot
+    from spy_vs_spy.programs import snapshot
 
     known, log = tmp_path / "known_programs.txt", tmp_path / "connections.log"
     known.write_text("/usr/bin/curl\n")
     folder, copied = snapshot([str(known), str(log)], str(tmp_path / "snaps"), now=0)
     assert copied == ["known_programs.txt"]  # log doesn't exist yet
-    assert os.path.basename(folder).startswith("spyvsspy-snapshot-")
+    assert os.path.basename(folder).startswith("spy_vs_spy-snapshot-")
 
     log.write_text("2026-01-01 00:00:00  OPEN ...\n")
     folder2, copied2 = snapshot([str(known), str(log)], str(tmp_path / "snaps"), now=60)

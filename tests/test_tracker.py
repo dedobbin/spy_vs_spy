@@ -2,7 +2,7 @@ import ipaddress
 
 import pytest
 
-from spyvsspy.tracker import Conn, Event, Tracker, format_event, is_same_machine
+from spy_vs_spy.tracker import Conn, Event, Tracker, format_event, is_same_machine
 
 MY_IP = "192.168.1.10"
 LOCAL = {ipaddress.ip_address(MY_IP), ipaddress.ip_address("fe80::1")}

@@ -3,7 +3,7 @@ from collections import namedtuple
 
 import psutil
 
-from spyvsspy.backend_poll import PollBackend, socket_rows
+from spy_vs_spy.backend_poll import PollBackend, socket_rows
 
 Addr = namedtuple("Addr", "ip port")
 SConn = namedtuple("SConn", "fd family type laddr raddr status pid")

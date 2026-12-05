@@ -18,7 +18,7 @@ from ctypes import POINTER, Structure, byref, c_int32, c_int64, c_uint8, c_uint1
 
 from .tracker import Event
 
-SESSION_NAME = "spyvsspy"
+SESSION_NAME = "spy_vs_spy"
 PROVIDER = "7DD42A49-5329-4832-8DFD-43D979153A88"  # Microsoft-Windows-Kernel-Network
 KEYWORDS = 0x10 | 0x20                               # IPv4 | IPv6
 

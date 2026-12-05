@@ -84,7 +84,7 @@ class KnownPrograms:
         new_file = not os.path.exists(self.path)
         with open(self.path, "a", encoding="utf-8") as f:
             if new_file:
-                f.write("# Programs spyvsspy has seen using the network. "
+                f.write("# Programs spy_vs_spy has seen using the network. "
                         "Delete a line to be told about it again.\n")
             f.write(exe + "\n")
         self._known[self._norm(exe)] = exe
@@ -163,7 +163,7 @@ def snapshot(files, parent: str, now: float | None = None) -> tuple[str, list[st
     import shutil
 
     stamp = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(now))
-    folder = os.path.join(parent, f"spyvsspy-snapshot-{stamp}")
+    folder = os.path.join(parent, f"spy_vs_spy-snapshot-{stamp}")
     existing = [f for f in files if os.path.isfile(f)]
     if not existing:
         raise FileNotFoundError("nothing to snapshot yet - run the monitor first")
