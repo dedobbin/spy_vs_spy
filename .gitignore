@@ -6,8 +6,10 @@ __pycache__/
 venv/
 *.egg-info/
 
-# Output (contains your network activity)
+# Output (contains your network activity and paths)
 *.log
+known_programs.txt
+snapshots/
 
 # Editors / OS / local settings
 .vscode/
@@ -16,4 +18,3 @@ venv/
 .env
 .DS_Store
 Thumbs.db
-known_programs.txt

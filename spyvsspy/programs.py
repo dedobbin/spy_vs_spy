@@ -155,6 +155,24 @@ def last_unknown(path: str, chunk: int = 1 << 16):
     return None
 
 
+def snapshot(files, parent: str, now: float | None = None) -> tuple[str, list[str]]:
+    """Copy `files` into a new timestamped folder under `parent`.
+
+    Returns (folder, files copied). Files that don't exist yet are skipped.
+    """
+    import shutil
+
+    stamp = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(now))
+    folder = os.path.join(parent, f"spyvsspy-snapshot-{stamp}")
+    existing = [f for f in files if os.path.isfile(f)]
+    if not existing:
+        raise FileNotFoundError("nothing to snapshot yet - run the monitor first")
+    os.makedirs(folder)
+    for f in existing:
+        shutil.copy2(f, folder)
+    return folder, [os.path.basename(f) for f in existing]
+
+
 class UnknownSummary:
     """Counts unidentified connections and reports them at most once a minute."""
 

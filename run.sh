@@ -33,7 +33,7 @@ fi
 
 RUN="$PY"
 [ -x .venv/bin/python ] && RUN=.venv/bin/python
-case " $* " in *" --report "*|*" --list-known "*|*" --list-unknown "*) exec "$RUN" main.py "$@" ;; esac  # just read files
+case " $* " in *" --report "*|*" --list-known "*|*" --list-unknown "*|*" --snapshot"*) exec "$RUN" main.py "$@" ;; esac  # just read files
 if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
     exec sudo "$RUN" main.py "$@"
 fi

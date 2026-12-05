@@ -117,3 +117,22 @@ def test_last_unknown_reads_newest_from_end(tmp_path):
     assert ":8443" in desc
     path.write_text(filler)
     assert last_unknown(str(path), chunk=100) is None
+
+
+def test_snapshot_copies_existing_files_into_new_folder(tmp_path):
+    import pytest
+    from spyvsspy.programs import snapshot
+
+    known, log = tmp_path / "known_programs.txt", tmp_path / "connections.log"
+    known.write_text("/usr/bin/curl\n")
+    folder, copied = snapshot([str(known), str(log)], str(tmp_path / "snaps"), now=0)
+    assert copied == ["known_programs.txt"]  # log doesn't exist yet
+    assert os.path.basename(folder).startswith("spyvsspy-snapshot-")
+
+    log.write_text("2026-01-01 00:00:00  OPEN ...\n")
+    folder2, copied2 = snapshot([str(known), str(log)], str(tmp_path / "snaps"), now=60)
+    assert folder2 != folder and sorted(copied2) == ["connections.log", "known_programs.txt"]
+    assert open(os.path.join(folder2, "connections.log")).read() == log.read_text()
+
+    with pytest.raises(FileNotFoundError):
+        snapshot([str(tmp_path / "nope")], str(tmp_path / "snaps"))

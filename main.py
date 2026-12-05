@@ -171,6 +171,10 @@ def parse_args(argv=None):
                       help="list the programs already known (from known_programs.txt)")
     mode.add_argument("--list-unknown", action="store_true",
                       help="list every connection in the log whose program could not be identified")
+    mode.add_argument("--snapshot", nargs="?", const=os.path.join(HERE, "snapshots"),
+                      metavar="DIR",
+                      help="copy the known programs and the log into a new timestamped "
+                           "folder under DIR (default: snapshots/ next to main.py)")
     parser.add_argument("-l", "--log", default=os.path.join(HERE, "connections.log"),
                         help="log file (default: connections.log next to main.py)")
     parser.add_argument("--known", default=os.path.join(HERE, "known_programs.txt"),
@@ -195,6 +199,24 @@ def list_known(path: str) -> int:
     for exe in known.programs():
         print(exe)
     print(f"\n{len(known)} known program(s) in {path}")
+    return 0
+
+
+def make_snapshot(args) -> int:
+    from spyvsspy.programs import snapshot
+
+    try:
+        folder, copied = snapshot([os.path.abspath(args.known), os.path.abspath(args.log)],
+                                  os.path.abspath(args.snapshot))
+    except (FileNotFoundError, OSError) as e:
+        print(f"Snapshot failed: {e}")
+        return 1
+    _give_to_sudo_user(folder)
+    for name in copied:
+        _give_to_sudo_user(os.path.join(folder, name))
+    print(f"Snapshot saved to {folder}")
+    for name in copied:
+        print(f"  {name}")
     return 0
 
 
@@ -246,6 +268,8 @@ def main(argv=None) -> int:
         return 0
     if args.report:
         return show_report(os.path.abspath(args.log))
+    if args.snapshot:
+        return make_snapshot(args)
     if args.list_unknown:
         return list_unknown(os.path.abspath(args.log))
     if args.list_known:
