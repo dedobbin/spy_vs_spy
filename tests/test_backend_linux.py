@@ -118,3 +118,54 @@ def test_reader_splits_chunks_counts_lost_and_stops(tmp_path):
     reader.join(timeout=3)
     assert not reader.is_alive()
     assert [e.rport for e in got] == [443] and backend.lost == 7
+
+
+# --- connect() reports sport=0; the owner must be carried over -------------
+
+def _connect_sequence(final_old, final_new, sp=50000):
+    from spyvsspy.backend_linux import PendingConnects
+
+    pc = PendingConnects()
+    start = parse(tcp_line("TCP_CLOSE", "TCP_SYN_SENT", sp=0))
+    start.exe = "/usr/bin/curl"
+    assert pc.fix(start) == []  # held back until the port is known
+    later = parse(tcp_line(final_old, final_new, flags="..s1.", task="<idle>-0 (-------)", sp=sp))
+    return pc, pc.fix(later)
+
+
+def test_connect_owner_carried_to_established():
+    _, (ev,) = _connect_sequence("TCP_SYN_SENT", "TCP_ESTABLISHED")
+    assert (ev.kind, ev.direction, ev.lport, ev.status) == ("open", "OUT", 50000, "ESTABLISHED")
+    assert (ev.pid, ev.comm, ev.exe) == (4300, "curl", "/usr/bin/curl")
+
+
+def test_failed_connect_recorded_as_attempt():
+    _, (opened, closed) = _connect_sequence("TCP_SYN_SENT", "TCP_CLOSE")
+    assert (opened.kind, opened.pid, opened.status) == ("open", 4300, "SYN_SENT")
+    assert closed.kind == "close"
+
+
+def test_later_events_pass_through_after_match():
+    pc, _ = _connect_sequence("TCP_SYN_SENT", "TCP_ESTABLISHED")
+    ev = parse(tcp_line("TCP_ESTABLISHED", "TCP_FIN_WAIT1"))
+    assert pc.fix(ev) == [ev]
+
+
+def test_pending_connects_expire():
+    pc, _ = _connect_sequence("TCP_SYN_SENT", "TCP_ESTABLISHED")
+    start = parse(tcp_line("TCP_CLOSE", "TCP_SYN_SENT", sp=0))
+    pc.fix(start)
+    pc.expire(start.ts + pc.TTL + 1)
+    ev = parse(tcp_line("TCP_SYN_SENT", "TCP_ESTABLISHED", flags="..s1."))
+    assert pc.fix(ev) == [ev]  # nothing left to match
+
+
+def test_end_to_end_connect_is_identified():
+    from spyvsspy.tracker import Tracker
+
+    pc, events = _connect_sequence("TCP_SYN_SENT", "TCP_ESTABLISHED")
+    t = Tracker(set(), lambda pid: None)
+    for ev in events:
+        t.handle(ev)
+    (conn,) = t.flows.values()
+    assert (conn.pid, conn.exe, conn.process) == (4300, "/usr/bin/curl", "curl")

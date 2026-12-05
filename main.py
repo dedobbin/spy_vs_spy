@@ -129,6 +129,18 @@ def _give_to_sudo_user(path):
             pass
 
 
+def _exit_cleanly_on_signals():
+    """Treat kill / closed terminal like Ctrl+C, so kernel tracing is cleaned up."""
+    import signal
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), interrupt)
+
+
 def _drain(q: queue.Queue, timeout: float, limit: int = 50000) -> list:
     """Wait up to `timeout` for the first item, then take whatever else is queued."""
     try:
@@ -241,7 +253,7 @@ def main(argv=None) -> int:
     import psutil
     from spyvsspy.backend_poll import PollBackend, socket_rows
     from spyvsspy.display import render
-    from spyvsspy.programs import ExeResolver, KnownPrograms, UnknownSummary
+    from spyvsspy.programs import ExeResolver, KnownPrograms, UnknownSummary, last_unknown
     from spyvsspy.tracker import Tracker
 
     if os.name == "nt":
@@ -265,6 +277,7 @@ def main(argv=None) -> int:
             unknown.add(len(lines))  # shown as a periodic summary, not one by one
         return lines
 
+    _exit_cleanly_on_signals()
     tracker = Tracker(_local_addresses(psutil), _process_namer(psutil),
                       process_exe=resolve_exe, on_open=on_open)
 
@@ -280,6 +293,7 @@ def main(argv=None) -> int:
 
     recent: list = []
     existed = os.path.exists(known.path)
+    previous_unknown = last_unknown(log_path)
     with open(log_path, "a", encoding="utf-8") as log:
         _give_to_sudo_user(log_path)
         log.write(f"# spyvsspy started {datetime.datetime.now():%Y-%m-%d %H:%M:%S}, {mode}\n")
@@ -290,6 +304,11 @@ def main(argv=None) -> int:
             if note:
                 print(note)
             print(f"known programs: {len(known)} ({known.path})")
+            if previous_unknown:
+                when, conn = previous_unknown
+                print(f"last unidentified connection: {when}  {conn}")
+            else:
+                print("last unidentified connection: none in the log")
             print(f"full log: {log_path}   use --complete to see everything, Ctrl+C to quit\n",
                   flush=True)
         elif args.no_screen:

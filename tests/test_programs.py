@@ -101,3 +101,19 @@ def test_unknowns_listed_from_log(tmp_path):
            *known.check(conn(""), 0)]
     ((when, desc),) = unknowns(line + "\n" for line in log)
     assert desc.startswith("TCP OUT") and "93.184.216.34:443" in desc and "curl (pid 42)" in desc
+
+
+def test_last_unknown_reads_newest_from_end(tmp_path):
+    from spyvsspy.programs import last_unknown
+
+    known = KnownPrograms(str(tmp_path / "known.txt"))
+    path = tmp_path / "c.log"
+    assert last_unknown(str(path)) is None
+    old = known.check(conn("", rport=80), 0)[0]
+    new = known.check(conn("", rport=8443), 100)[0]
+    filler = "2026-01-01 00:00:00  OPEN   TCP OUT  x -> y  firefox\n" * 500
+    path.write_text(old + "\n" + filler + new + "\n" + filler)
+    when, desc = last_unknown(str(path), chunk=100)  # small chunks: lines span reads
+    assert ":8443" in desc
+    path.write_text(filler)
+    assert last_unknown(str(path), chunk=100) is None

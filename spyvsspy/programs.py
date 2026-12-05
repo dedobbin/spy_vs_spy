@@ -129,6 +129,32 @@ def unknowns(lines) -> list[tuple[str, str]]:
     return found
 
 
+def last_unknown(path: str, chunk: int = 1 << 16):
+    """(when, connection) of the newest UNKNOWN line in the log, or None.
+
+    Reads backwards from the end, so a large log costs nothing.
+    """
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return None
+    with f:
+        f.seek(0, os.SEEK_END)
+        pos, tail = f.tell(), b""
+        while pos > 0:
+            step = min(chunk, pos)
+            pos -= step
+            f.seek(pos)
+            block = f.read(step) + tail
+            lines = block.split(b"\n")
+            tail = lines.pop(0) if pos > 0 else b""  # may be cut off: finish next round
+            for raw in reversed(lines):
+                found = unknowns([raw.decode("utf-8", "replace")])
+                if found:
+                    return found[0]
+    return None
+
+
 class UnknownSummary:
     """Counts unidentified connections and reports them at most once a minute."""
 

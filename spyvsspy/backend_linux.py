@@ -15,6 +15,8 @@ import re
 import select
 import subprocess
 import time
+from collections import deque
+from dataclasses import replace
 
 from .tracker import Event
 
@@ -117,6 +119,49 @@ def _parse_fib(body, pid, comm, now):
     return Event("data", "UDP", m["dst"], dport, m["src"], sport, "IN", None, "", "", now)
 
 
+class PendingConnects:
+    """Carry a connect()'s owner over to the events that follow it.
+
+    The kernel reports TCP_SYN_SENT inside connect() - the only moment the
+    owning process is known - but before it has picked the local port, so
+    that event has sport=0. The next state change has the port but runs in
+    interrupt context with no owner. Match the two by destination.
+    """
+
+    TTL = 30.0
+
+    def __init__(self):
+        self._pending: dict = {}  # (raddr, rport) -> deque of SYN_SENT events
+
+    def fix(self, ev: Event) -> list[Event]:
+        if ev.proto != "TCP":
+            return [ev]
+        key = (ev.raddr, ev.rport)
+        if ev.kind == "open" and ev.direction == "OUT" and not ev.lport:
+            self._pending.setdefault(key, deque()).append(ev)
+            return []
+        queue = self._pending.get(key)
+        if not ev.lport or not queue or ev.direction == "IN":
+            return [ev]
+        start = queue.popleft()
+        if not queue:
+            del self._pending[key]
+        opened = replace(ev, kind="open", direction="OUT", pid=start.pid,
+                         comm=start.comm, exe=start.exe)
+        if ev.kind == "close":  # refused / failed: still worth recording
+            opened.status = "SYN_SENT"
+            return [opened, ev]
+        return [opened]
+
+    def expire(self, now: float) -> None:
+        for key in list(self._pending):
+            queue = self._pending[key]
+            while queue and now - queue[0].ts > self.TTL:
+                queue.popleft()
+            if not queue:
+                del self._pending[key]
+
+
 def find_tracefs() -> str:
     for root in TRACEFS_CANDIDATES:
         if os.path.isdir(os.path.join(root, "instances")):
@@ -138,7 +183,16 @@ class TraceFSBackend:
         self.dir = os.path.join(find_tracefs(), "instances", INSTANCE)
         self.lost = 0
         if os.path.isdir(self.dir):
-            self._teardown()  # left over from a crash
+            # Left over from a run that was killed, or another copy is still
+            # using it. Never touch its settings: just try to remove it.
+            try:
+                os.rmdir(self.dir)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                raise RuntimeError(
+                    "kernel tracing is in use by another running spyvsspy "
+                    f"({e.strerror}) - stop it first, see: ps -ef | grep main.py") from e
         try:
             os.mkdir(self.dir)
         except OSError as e:
@@ -169,6 +223,7 @@ class TraceFSBackend:
     def run(self, emit, stop) -> None:
         fd = os.open(os.path.join(self.dir, "trace_pipe"), os.O_RDONLY | os.O_NONBLOCK)
         pending = b""
+        connects = PendingConnects()
         try:
             while not stop.is_set():
                 ready, _, _ = select.select([fd], [], [], 0.5)
@@ -190,10 +245,13 @@ class TraceFSBackend:
                         self.lost += int(lost.group(1))
                         continue
                     ev = parse_line(line, now)
-                    if ev is not None:
-                        if ev.pid and self.resolve_exe:
-                            ev.exe = self.resolve_exe(ev.pid)
-                        emit(ev)
+                    if ev is None:
+                        continue
+                    if ev.pid and self.resolve_exe:
+                        ev.exe = self.resolve_exe(ev.pid)
+                    for fixed in connects.fix(ev):
+                        emit(fixed)
+                connects.expire(now)
         finally:
             os.close(fd)
 
