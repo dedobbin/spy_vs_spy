@@ -27,6 +27,9 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV_DIR = os.path.join(HERE, ".venv")
 REQUIREMENTS = os.path.join(HERE, "requirements.txt")
+LOG_PATH = os.path.join(HERE, "connections.log")
+KNOWN_PATH = os.path.join(HERE, "known_programs.txt")
+SNAPSHOT_DIR = os.path.join(HERE, "snapshots")
 _BOOTSTRAP_FLAG = "SPYVSSPY_BOOTSTRAPPED"
 
 
@@ -80,24 +83,21 @@ def bootstrap() -> None:
 # Main loop
 # --------------------------------------------------------------------------
 
-def choose_backend(args, psutil):
+def choose_backend(psutil):
     from spyvsspy.backend_poll import PollBackend
 
-    reason = "forced by --poll"
-    if not args.poll:
-        try:
-            if sys.platform.startswith("linux"):
-                from spyvsspy.backend_linux import TraceFSBackend
-                return TraceFSBackend(), ""
-            if os.name == "nt":
-                from spyvsspy.backend_windows import EtwBackend
-                return EtwBackend(), ""
-            reason = "no kernel tracing support for this OS"
-        except (RuntimeError, OSError) as e:
-            reason = str(e)
-    hint = " - use run.sh/run.bat" if not args.poll else ""
-    return (PollBackend(psutil, args.interval, skip_already_finished=True),
-            f"note: {reason}{hint}")
+    try:
+        if sys.platform.startswith("linux"):
+            from spyvsspy.backend_linux import TraceFSBackend
+            return TraceFSBackend(), ""
+        if os.name == "nt":
+            from spyvsspy.backend_windows import EtwBackend
+            return EtwBackend(), ""
+        reason = "no kernel tracing support for this OS"
+    except (RuntimeError, OSError) as e:
+        reason = str(e)
+    return (PollBackend(psutil, skip_already_finished=True),
+            f"note: {reason} - use run.sh/run.bat")
 
 
 def _local_addresses(psutil) -> set:
@@ -171,20 +171,14 @@ def parse_args(argv=None):
                       help="list the programs already known (from known_programs.txt)")
     mode.add_argument("--list-unknown", action="store_true",
                       help="list every connection in the log whose program could not be identified")
-    mode.add_argument("--snapshot", nargs="?", const=os.path.join(HERE, "snapshots"),
-                      metavar="DIR",
+    mode.add_argument("--snapshot", action="store_true",
                       help="copy the known programs and the log into a new timestamped "
-                           "folder under DIR (default: snapshots/ next to main.py)")
-    parser.add_argument("-l", "--log", default=os.path.join(HERE, "connections.log"),
-                        help="log file (default: connections.log next to main.py)")
-    parser.add_argument("--known", default=os.path.join(HERE, "known_programs.txt"),
-                        help="known programs file (default: known_programs.txt next to main.py)")
-    parser.add_argument("--no-screen", action="store_true",
-                        help="with --complete: print events line by line instead of a table")
-    parser.add_argument("--poll", action="store_true",
-                        help="don't use kernel tracing; just poll the socket table")
-    parser.add_argument("-i", "--interval", type=float, default=1.0,
-                        help="seconds between polls in --poll mode (default: 1)")
+                           "folder under snapshots/")
+    mode.add_argument("--reset", action="store_true",
+                      help="delete the log and the known programs list "
+                           "(snapshots are kept)")
+    parser.add_argument("-y", "--yes", action="store_true",
+                        help="with --reset: don't ask for confirmation")
     parser.add_argument("--setup-only", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
@@ -202,12 +196,69 @@ def list_known(path: str) -> int:
     return 0
 
 
-def make_snapshot(args) -> int:
+ONE_SHOT_FLAGS = ("--report", "--list-known", "--list-unknown", "--snapshot",
+                  "--reset", "--setup-only")
+
+
+def _other_monitors() -> list[int]:
+    """PIDs of other running spyvsspy monitors (not one-shot commands)."""
+    import psutil
+
+    me = os.path.abspath(__file__)
+    found = []
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        cmd = p.info["cmdline"] or []
+        if (p.info["pid"] == os.getpid() or not cmd
+                or "python" not in os.path.basename(cmd[0]).lower()  # not the sudo wrapper
+                or any(c.split("=")[0] in ONE_SHOT_FLAGS for c in cmd)):
+            continue
+        for arg in cmd[1:]:
+            if os.path.basename(arg) != "main.py":
+                continue
+            try:
+                path = os.path.join(p.cwd(), arg)
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                path = me  # root's monitor: can't see its folder, assume ours
+            if os.path.abspath(path) == me:
+                found.append(p.info["pid"])
+            break
+    return found
+
+
+def reset(args) -> int:
+    targets = [p for p in (LOG_PATH, KNOWN_PATH)
+               if os.path.exists(p)]
+    if not targets:
+        print("Nothing to delete.")
+        return 0
+    running = _other_monitors()
+    if running:
+        print("A monitor is still running (pid " + ", ".join(map(str, running)) + "). "
+              "Stop it first, otherwise it keeps writing to the deleted log.")
+        return 1
+    print("This deletes:")
+    for p in targets:
+        print(f"  {p}")
+    if not args.yes:
+        try:
+            answer = input("Continue? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing deleted.")
+            return 1
+    for p in targets:
+        os.remove(p)
+    print("Deleted. Snapshots were kept.")
+    return 0
+
+
+def make_snapshot() -> int:
     from spyvsspy.programs import snapshot
 
     try:
-        folder, copied = snapshot([os.path.abspath(args.known), os.path.abspath(args.log)],
-                                  os.path.abspath(args.snapshot))
+        folder, copied = snapshot([KNOWN_PATH, LOG_PATH],
+                                  SNAPSHOT_DIR)
     except (FileNotFoundError, OSError) as e:
         print(f"Snapshot failed: {e}")
         return 1
@@ -267,13 +318,15 @@ def main(argv=None) -> int:
     if args.setup_only:
         return 0
     if args.report:
-        return show_report(os.path.abspath(args.log))
+        return show_report(LOG_PATH)
+    if args.reset:
+        return reset(args)
     if args.snapshot:
-        return make_snapshot(args)
+        return make_snapshot()
     if args.list_unknown:
-        return list_unknown(os.path.abspath(args.log))
+        return list_unknown(LOG_PATH)
     if args.list_known:
-        return list_known(os.path.abspath(args.known))
+        return list_known(KNOWN_PATH)
 
     import psutil
     from spyvsspy.backend_poll import PollBackend, socket_rows
@@ -284,12 +337,12 @@ def main(argv=None) -> int:
     if os.name == "nt":
         os.system("")  # turn on ANSI escape handling in the Windows console
 
-    backend, note = choose_backend(args, psutil)
+    backend, note = choose_backend(psutil)
     resolve_exe = ExeResolver(psutil)
     backend.resolve_exe = resolve_exe
     mode = f"mode: {backend.description}"
-    log_path = os.path.abspath(args.log)
-    known = KnownPrograms(os.path.abspath(args.known))
+    log_path = LOG_PATH
+    known = KnownPrograms(KNOWN_PATH)
 
     new_programs: list = []
     unknown = UnknownSummary(time.time())
@@ -336,8 +389,6 @@ def main(argv=None) -> int:
                 print("last unidentified connection: none in the log")
             print(f"full log: {log_path}   use --complete to see everything, Ctrl+C to quit\n",
                   flush=True)
-        elif args.no_screen:
-            print("\n".join(x for x in (mode, note) if x), flush=True)
 
         # Kernel tracing only sees what happens from now on, so start with
         # whatever is already connected.
@@ -387,10 +438,6 @@ def main(argv=None) -> int:
                     if lost > shown_lost:
                         print(warning, flush=True)
                         shown_lost = lost
-                elif args.no_screen:
-                    for line in lines + errors:
-                        print(line, flush=True)
-                    errors.clear()
                 else:
                     notes = [mode, note, warning] + errors
                     sys.stdout.write("\033[H\033[J" + render(tracker.flows, recent, log_path, notes))
