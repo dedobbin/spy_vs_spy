@@ -291,7 +291,7 @@ def main(argv=None) -> int:
     log_path = os.path.abspath(args.log)
     known = KnownPrograms(os.path.abspath(args.known))
 
-    new_programs: list = []  # NEW lines not yet shown on screen
+    new_programs: list = []
     unknown = UnknownSummary(time.time())
 
     def on_open(conn, now):
