@@ -56,3 +56,11 @@ def test_direction_from_listening_ports():
     p = PollBackend(psutil)
     evs = p.scan([row(22, 0, "LISTEN"), row(22, 61000), row(50000), row(4000, 53, "", "UDP")])
     assert {(e.lport, e.direction) for e in evs} == {(22, "IN"), (50000, "OUT"), (4000, "?")}
+
+
+def test_connections_already_over_at_start_can_be_skipped():
+    p = PollBackend(psutil, skip_already_finished=True)
+    assert kinds(p.scan([row(1, status="TIME_WAIT"), row(2)])) == [("open", 2)]
+    assert kinds(p.scan([row(1, status="TIME_WAIT"), row(2)])) == []
+    # after the first scan, short connections are caught again
+    assert kinds(p.scan([row(2), row(3, status="TIME_WAIT")])) == [("open", 3), ("close", 3)]

@@ -96,7 +96,8 @@ def choose_backend(args, psutil):
         except (RuntimeError, OSError) as e:
             reason = str(e)
     hint = " - use run.sh/run.bat" if not args.poll else ""
-    return PollBackend(psutil, args.interval), f"note: {reason}{hint}"
+    return (PollBackend(psutil, args.interval, skip_already_finished=True),
+            f"note: {reason}{hint}")
 
 
 def _local_addresses(psutil) -> set:
@@ -317,7 +318,7 @@ def main(argv=None) -> int:
         # Kernel tracing only sees what happens from now on, so start with
         # whatever is already connected.
         if not isinstance(backend, PollBackend):
-            seed = PollBackend(psutil)
+            seed = PollBackend(psutil, skip_already_finished=True)
             seed.resolve_exe = resolve_exe
             for ev in seed.scan():
                 events.put(ev)

@@ -29,9 +29,12 @@ def socket_rows(psutil) -> list[tuple]:
 class PollBackend:
     resolve_exe = None  # pid -> executable path; set by the caller
 
-    def __init__(self, psutil, interval: float = 1.0):
+    def __init__(self, psutil, interval: float = 1.0, skip_already_finished: bool = False):
         self.psutil = psutil
         self.interval = interval
+        # Connections already over at the first scan ended before we started
+        # watching: their leftovers have no owner, so skip them.
+        self._skip_finished = skip_already_finished
         self.description = (f"polling every {interval:g}s "
                             "(very short connections can be missed)")
         self._active: dict = {}   # key -> last status
@@ -62,6 +65,8 @@ class PollBackend:
 
         for key, (status, pid) in seen.items():
             done = status in DONE_STATES
+            if done and self._skip_finished:
+                self._finished.add(key)
             if key in self._finished:
                 continue
             if key not in self._active:
@@ -83,6 +88,7 @@ class PollBackend:
             ev("close", key, "")
             del self._active[key]
         self._finished &= seen.keys()
+        self._skip_finished = False
         return events
 
     def run(self, emit, stop) -> None:
